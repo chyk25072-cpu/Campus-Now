@@ -61,14 +61,14 @@
       </section>
       <section id="friends-page" class="stack" hidden>
         <h1>フレンド</h1>
-        <div class="card"><h2>フレンドを追加</h2><form id="search-form" class="inline"><label>フレンドコード<input name="code" maxlength="128" required spellcheck="false" autocapitalize="off"></label><button class="primary">検索</button></form><div id="search-result"></div></div>
+        <div class="card"><h2>フレンドを追加</h2><form id="search-form" class="inline"><label>5文字のフレンドコード<input name="code" minlength="5" maxlength="5" placeholder="K7M4P" required spellcheck="false" autocomplete="off" autocapitalize="characters"></label><button class="primary">検索</button></form><div id="search-result" role="status"></div></div>
         <div class="card"><h2>一覧 <span id="friend-count"></span></h2><div id="friend-list"></div></div>
         <div class="card"><h2>受信した申請</h2><div id="incoming"></div></div>
         <div class="card"><h2>送信した申請</h2><div id="outgoing"></div></div>
       </section>
       <section id="profile-page" class="stack" hidden>
         <h1>プロフィール</h1>
-        <div class="card"><div id="profile-avatar"></div><form id="profile-form"><label>ユーザー名<input name="username" maxlength="32" required></label><label>プロフィール画像（最大 2 MB）<input name="image" type="file" accept="image/jpeg,image/png,image/webp"></label><button class="primary">保存する</button></form></div>
+        <div class="card"><div id="profile-avatar"></div><form id="profile-form"><label>ユーザー名<input name="username" maxlength="32" required></label><label>プロフィール画像（最大 10 MB）<input name="image" type="file" accept="image/jpeg,image/png,image/webp"></label><button class="primary">保存する</button></form></div>
         <div class="card"><h2>フレンドコード</h2><p id="my-code" class="code"></p><div class="actions"><button id="copy-code">コピー</button><button id="share-code">共有</button></div></div>
         <div class="card"><h2>位置情報共有</h2><p class="muted">共有エリア内で取得した位置を承認済みのフレンドに表示します。最後の取得から3時間で非公開になります。</p><button id="profile-share" class="share-toggle" aria-pressed="false">共有 OFF</button></div>
         <div class="card"><h2>アカウント</h2><p id="my-email"></p><button data-logout>ログアウト</button></div>

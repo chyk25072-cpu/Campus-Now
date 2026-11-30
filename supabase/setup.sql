@@ -90,12 +90,6 @@ begin
   on conflict (id) do nothing;
 end $$;
 
-create or replace function public.campus_find(code text)
-returns table(id uuid,username text) language sql stable security definer set search_path = '' as $$
-  select p.id,p.username from public.profiles p
-  where auth.uid() is not null and p.id <> auth.uid() and p.friend_code = btrim(code)
-$$;
-
 create or replace function public.campus_sharing(session_id uuid)
 returns void language plpgsql security definer set search_path = '' as $$
 begin
@@ -125,9 +119,9 @@ begin
   return true;
 end $$;
 
-revoke execute on function public.campus_profile(text), public.campus_find(text),
+revoke execute on function public.campus_profile(text),
   public.campus_sharing(uuid), public.campus_location(uuid,double precision,double precision,double precision,timestamptz) from public, anon;
-grant execute on function public.campus_profile(text), public.campus_find(text),
+grant execute on function public.campus_profile(text),
   public.campus_sharing(uuid), public.campus_location(uuid,double precision,double precision,double precision,timestamptz) to authenticated;
 
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)

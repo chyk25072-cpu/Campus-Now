@@ -8,18 +8,34 @@
 | public/style.css | スマートフォンと PC 向けのレイアウト |
 | public/app.mjs | Auth、フレンド操作、マップ、GPS、Realtime、画像 |
 | public/geo.mjs | 多角形判定、位置の公開期限、取得時刻の表示 |
+| public/avatar.mjs | プロフィール画像の縮小と WebP 圧縮 |
 | supabase/setup.sql | 既存テーブルへの追加設定、関数、RLS、Storage、Realtime |
+| supabase/friend_codes.sql | 5文字のフレンドコードへの移行と検索回数制限 |
 | netlify.toml | Netlify の公開ディレクトリと HTTP ヘッダー |
 
 ## Supabase の設定
 
-1. SQL Editor で既存テーブルの列・初期値・ポリシーを確認します。提示された列に加え、profiles.friend_code と friendships.id の自動生成、フレンドの組を順序不問で一意にするインデックスを前提とします。既存の Auth トリガーでプロフィールを作成する場合は username メタデータとの互換性も確認してください。
-2. [supabase/setup.sql](supabase/setup.sql) を確認して SQL Editor で一度実行します。トランザクション内で3テーブルの既存 RLS ポリシーと API ロールのテーブル権限を置き換え、既存の共有状態を OFF に戻します。テーブルとプロフィール・フレンド・最終取得位置の行は保持します。ほかのアプリが同じテーブルを利用する場合は適用前に影響を確認してください。
+1. SQL Editor で既存テーブルの列・初期値・ポリシーを確認します。提示された列に加え、friendships.id の自動生成と、フレンドの組を順序不問で一意にするインデックスを前提とします。既存の Auth トリガーでプロフィールを作成する場合は username メタデータとの互換性も確認してください。
+2. 初回セットアップの場合は [supabase/setup.sql](supabase/setup.sql) を確認して SQL Editor で一度実行します。トランザクション内で3テーブルの既存 RLS ポリシーと API ロールのテーブル権限を置き換え、既存の共有状態を OFF に戻します。テーブルとプロフィール・フレンド・最終取得位置の行は保持します。続けて [supabase/friend_codes.sql](supabase/friend_codes.sql) を実行します。
 3. Auth の Email プロバイダーを有効にします。URL Configuration の Site URL と Redirect URLs に公開先 HTTPS URL を設定し、ローカル確認用に http://localhost:8000/ も許可します。メール確認を有効にした場合は確認リンクを開いて登録を完了します。複数の宛先で確認メールを使う場合はプロジェクトの SMTP 設定を確認してください。
 4. SQL で非公開の campus-avatars バケットと private Broadcast の受信ポリシーを作成します。Realtime が有効であること、既存の Storage と realtime.messages に広範な許可ポリシーがないことを確認します。更新はプライベートなユーザー別トピックへ空の通知を送り、座標は RLS を通した別のリクエストで取得します。Postgres Changes の publication にテーブルを追加する必要はありません。権限変更後も画面が更新されるよう、30秒間隔とタブ復帰時にも照会します。
 5. 提供された Project URL と Publishable Key は public/app.mjs に設定済みです。別プロジェクトに切り替える場合は public/index.html の CSP にある HTTPS/WSS ホストも変更します。管理者キーは使用しません。
 
 仮の共有エリアは SQL の campus_area() で管理します。座標順は緯度、経度です。日本大学文理学部、桜上水駅、下高井戸駅を含むように設定しました。境界を変更する場合は campus_area() の定義だけを SQL Editor で更新し、ページを再読み込みしてください。ブラウザはこの値を取得し、エリア外の座標を送信する前に共有を停止します。サーバーも範囲、取得時刻、同意セッションを検査します。GPS の真正性はブラウザの測位に依存します。
+
+## 既存環境のフレンドコード移行
+
+1. 初期設定済みの環境では、Supabase の SQL Editor で [supabase/friend_codes.sql](supabase/friend_codes.sql) の全文を実行します。この移行で触る既存のプロフィールデータはフレンドコードだけです。アカウント ID、フレンド関係、RLS はそのままです。旧コードは移行後に使えなくなるので、利用者はプロフィールから新しいコードを共有してください。
+2. SQL の成功後、更新したフロントエンドを反映してページを再読み込みします。旧版のフロントエンドで使う検索 RPC は移行時に廃止されます。ローカル利用ならファイルの更新後に再読み込みだけで反映できます。
+3. 既存アカウント2件で新しいコードが異なること、既存のフレンド一覧が残っていること、相手のコードを小文字で検索できることを確認します。新規アカウントでも5文字が発行されることを確認します。
+
+英大文字と数字の両方を含む5文字を乱数から生成します。紛らわしい文字を除いた文字集合を使い、予約済みのコードと重なった場合は再生成します。検索はログイン済みアカウントごとに1分あたり10回、UTC の1日あたり100回までです。固定時間枠で数え、候補が見つからない場合も回数に含まれます。
+
+## プロフィール画像の容量
+
+プロフィール画像は 10 MB 以下の JPEG、PNG、WebP を選べます。ブラウザで縦横比を保って最長辺を最大512ピクセルに縮小し、画質や解像度を調整して200 KB以下にした WebP を送信します。標準の `campus-avatars` バケットは WebP を許可し、2 MB の制限でそのまま使えます。
+
+独自設定の容量制限で WebP が拒否される場合は、Supabase Dashboard の **Storage → Buckets → campus-avatars → Edit bucket** で **Restrict file size** を確認し、200 KB（200,000 バイト）以上に設定します。バケットの上限は **Storage → Settings → Global file size limit** 以下である必要があります。全体の上限が200 KB未満の場合だけ調整してください。バケットの非公開設定、許可する MIME タイプ、RLS ポリシーは維持してください。[Supabase の容量制限の手順](https://supabase.com/kb/troubleshooting/upload-file-size-restrictions-Y4wQLT)
 
 ## ローカル起動と公開
 

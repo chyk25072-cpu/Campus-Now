@@ -1,10 +1,12 @@
 import { insideArea, isFresh, locationTime, SHARE_TTL } from './geo.mjs';
+import { MAX_AVATAR_INPUT_BYTES, prepareAvatar } from './avatar.mjs';
 
 const $ = (id) => document.getElementById(id);
 const api = globalThis.supabase?.createClient('https://lmzhrdahgvhkbgvkjbjj.supabase.co', 'sb_publishable_cXlRIrQLjJa1W-LjLsTsnQ_zmL0TT7c');
 const L = globalThis.L;
 const bucket = api?.storage.from('campus-avatars');
 const profileFields = 'id,username,avatar_url';
+const friendCodePattern = /^(?=.*[A-Z])(?=.*[0-9])[ACDEFHJKMNPQRTUVWXY3479]{5}$/;
 const center = [35.6655, 139.6363];
 let user, profile, channel, map, areaLayer, myLayer, friendLayer, selfFix, polygon;
 let relations = [], people = new Map(), positions = new Map(), markers = new Map();
@@ -537,27 +539,57 @@ async function saveProfile(event) {
   const previous = profile.avatar_url;
   let path;
   if (file) {
-    const extension = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[file.type];
-    if (!extension || file.size > 2097152 || !file.size) { show('2 MB 以下の JPEG、PNG、WebP 画像を選んでください。'); return; }
-    path = editingUser + '/' + crypto.randomUUID() + '.' + extension;
-    await value(bucket.upload(path,file,{contentType:file.type}));
+    if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > MAX_AVATAR_INPUT_BYTES || !file.size) {
+      show('10 MB 以下の JPEG、PNG、WebP 画像を選んでください。');
+      return;
+    }
+    let compressed;
+    try {
+      compressed = await prepareAvatar(file);
+    } catch {
+      if (turn === revision) show('画像を WebP に変換できませんでした。別の画像かブラウザをお試しください。');
+      return;
+    }
+    if (turn !== revision) return;
+    path = editingUser + '/' + crypto.randomUUID() + '.webp';
+    await value(bucket.upload(path,compressed,{contentType:'image/webp'}));
     if (turn !== revision) return;
   }
-  let updated;
-  try {
-    updated = await value(api.from('profiles').update(path ? {username:name,avatar_url:path} : {username:name})
-      .eq('id',editingUser).select(profileFields + ',friend_code').single());
-  } catch (error) {
-    // A lost response can follow a successful write. Keep the uploaded object available.
-    throw error;
+
+  let update = api.from('profiles').update(path ? {username:name,avatar_url:path} : {username:name}).eq('id',editingUser);
+  if (path) {
+    // Compare against the original image so concurrent edits cannot delete the active image.
+    update = previous === null ? update.is('avatar_url',null) : update.eq('avatar_url',previous);
   }
+  const updated = await value(update.select(profileFields + ',friend_code').maybeSingle());
   if (turn !== revision) return;
-  if (updated.id !== editingUser) throw new Error('Profile account mismatch');
+  if (!updated && path) {
+    await value(bucket.remove([path]));
+    if (turn !== revision) return;
+    const latest = await value(api.from('profiles').select(profileFields + ',friend_code').eq('id',editingUser).single());
+    if (turn !== revision) return;
+    if (latest.id !== editingUser) throw new Error('Profile account mismatch');
+    profile = latest;
+    renderProfile();
+    renderOwn();
+    username.value = name;
+    show('別の画面で画像が更新されました。内容を確認して、もう一度保存してください。');
+    return;
+  }
+  if (!updated || updated.id !== editingUser || (path && updated.avatar_url !== path)) throw new Error('Profile account mismatch');
   profile = updated;
   image.value = '';
   renderProfile();
   renderOwn();
-  if (path && previous?.startsWith(editingUser + '/')) void bucket.remove([previous]);
+  if (path && previous?.startsWith(editingUser + '/')) {
+    try {
+      await value(bucket.remove([previous]));
+    } catch {
+      if (turn === revision) show('新しい画像は保存しましたが、旧画像を削除できませんでした。');
+      return;
+    }
+  }
+  if (turn !== revision) return;
   show('プロフィールを保存しました。');
 }
 
@@ -614,12 +646,24 @@ if (!api || !L) {
     await openApp(target,turn);
   });
   bind('search-form','submit',async (event) => {
-    const code = event.currentTarget.elements.code.value.trim();
+    const turn = revision;
+    const input = event.currentTarget.elements.code;
+    const code = input.value.trim().toUpperCase();
     searchResult = null;
     $('search-result').replaceChildren();
-    if (!code) { show('フレンドコードを入力してください。'); return; }
-    const results = await value(api.rpc('campus_find',{code}));
-    searchResult = results[0];
+    if (!friendCodePattern.test(code)) {
+      show('相手のプロフィールに表示された、英字と数字を含む5文字のコードを入力してください。');
+      return;
+    }
+    input.value = code;
+    const result = await value(api.rpc('campus_find_friend',{code}));
+    if (turn !== revision) return;
+    if (result.retry_after > 0) {
+      const wait = result.retry_after < 60 ? result.retry_after + '秒' : Math.ceil(result.retry_after / 60) + '分';
+      $('search-result').textContent = '検索回数の上限に達しました。約' + wait + '後にお試しください。';
+      return;
+    }
+    searchResult = result.profile;
     if (searchResult) renderSearch();
     else $('search-result').textContent = '該当するユーザーが見つかりません。';
   });
