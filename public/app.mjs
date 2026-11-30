@@ -106,6 +106,7 @@ function setAuthMode(create) {
   const {username, password} = $('auth-form').elements;
   username.required = create;
   password.autocomplete = create ? 'new-password' : 'current-password';
+  $('auth-heading').textContent = create ? 'アカウントを作成' : 'Campus Now にログイン';
   $('auth-submit').textContent = create ? 'アカウントを作成' : 'ログイン';
   $('signup-mode').setAttribute('aria-pressed', create);
   $('login-mode').setAttribute('aria-pressed', !create);
@@ -114,12 +115,21 @@ function setAuthMode(create) {
 function setView(view) {
   for (const id of ['auth','onboarding','app']) $(id).hidden = id !== view;
   $('nav').hidden = view !== 'app';
+  $('open-menu').hidden = view !== 'app';
+  if (view !== 'app') closeAccountMenu();
+}
+
+function closeAccountMenu() {
+  if ($('account-menu').open) $('account-menu').close();
+  $('open-menu').setAttribute('aria-expanded','false');
 }
 
 function selectPage(next) {
+  closeAccountMenu();
+  if (page !== next) window.scrollTo(0,0);
   page = next;
   for (const id of ['map','friends','profile']) $(id + '-page').hidden = id !== next;
-  for (const tab of $('nav').querySelectorAll('button')) {
+  for (const tab of document.querySelectorAll('[data-page]')) {
     if (tab.dataset.page === next) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
@@ -140,18 +150,18 @@ function initMap() {
 
 function displayArea(vertices) {
   areaLayer?.remove();
-  areaLayer = L.polygon(vertices, {color:'#238562',weight:2,fillOpacity:.12,dashArray:'6 5',interactive:false}).addTo(map);
+  areaLayer = L.polygon(vertices, {color:'#167bb0',weight:2,fillColor:'#28b3ee',fillOpacity:.13,dashArray:'6 5',interactive:false}).addTo(map);
   if (map.getSize().x > 0) map.fitBounds(areaLayer.getBounds(), {padding:[24,24],maxZoom:16});
 }
 
 function makeMarker(layer, person, location, own = false) {
   const coordinate = [location.latitude, location.longitude];
-  L.circle(coordinate, {radius:location.accuracy ?? 0,color:own ? '#12634c' : '#376798',weight:1,fillOpacity:.1,interactive:false}).addTo(layer);
+  L.circle(coordinate, {radius:location.accuracy ?? 0,color:own ? '#00649a' : '#446da0',weight:1,fillOpacity:.1,interactive:false}).addTo(layer);
   const popup = element('div');
   popup.append(element('strong', own ? '自分 · ' + person.username : person.username),
     element('div', '最終取得 ' + locationTime(location)),
     element('div', '測位精度 約 ' + Math.round(location.accuracy ?? 0) + ' m'));
-  const icon = L.divIcon({html:avatar(person),className:own ? 'map-avatar mine' : 'map-avatar',iconSize:[40,40],iconAnchor:[20,20]});
+  const icon = L.divIcon({html:avatar(person),className:own ? 'map-avatar mine' : 'map-avatar',iconSize:[44,44],iconAnchor:[22,22]});
   return L.marker(coordinate, {icon, title:person.username, alt:person.username}).bindPopup(popup).addTo(layer);
 }
 
@@ -450,6 +460,9 @@ function resetAccount(target) {
   $('profile-form').reset();
   $('profile-form').elements.username.value = '';
   $('profile-avatar').replaceChildren();
+  $('open-menu').replaceChildren();
+  $('menu-avatar').replaceChildren();
+  $('menu-name').textContent = '';
   $('my-code').textContent = '';
   $('my-email').textContent = '';
   clearTimeout(noticeTimer);
@@ -506,6 +519,9 @@ async function openApp(target, turn) {
 
 function renderProfile() {
   $('profile-avatar').replaceChildren(avatar(profile));
+  $('open-menu').replaceChildren(avatar(profile));
+  $('menu-avatar').replaceChildren(avatar(profile));
+  $('menu-name').textContent = profile.username;
   $('profile-form').elements.username.value = profile.username;
   $('my-code').textContent = currentFriendCode() ?? '';
   $('my-email').textContent = user.email;
@@ -634,7 +650,24 @@ if (!api || !L) {
   });
   bind('center-me','click',() => selfFix ? jumpTo(selfFix) : getFix(true));
   bind('update-gps','click',() => getFix());
-  document.querySelectorAll('[data-logout]').forEach((node) => node.addEventListener('click', () => logout().catch((error) => show(messageFor(error)))));
+  $('open-menu').addEventListener('click', () => {
+    if (!profile || $('account-menu').open) return;
+    $('account-menu').showModal();
+    $('open-menu').setAttribute('aria-expanded','true');
+  });
+  $('close-menu').addEventListener('click',closeAccountMenu);
+  $('account-menu').addEventListener('click', (event) => {
+    if (event.target !== event.currentTarget) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX >= bounds.right) closeAccountMenu();
+  });
+  $('account-menu').addEventListener('close', () => {
+    if (!$('account-menu').open) $('open-menu').setAttribute('aria-expanded','false');
+  });
+  document.querySelectorAll('[data-logout]').forEach((node) => node.addEventListener('click', () => {
+    closeAccountMenu();
+    logout().catch((error) => show(messageFor(error)));
+  }));
   document.querySelectorAll('[data-page]').forEach((node) => node.addEventListener('click', () => selectPage(node.dataset.page)));
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopWatch();
