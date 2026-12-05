@@ -23,6 +23,13 @@
 
 仮の共有エリアは SQL の campus_area() で管理します。座標順は緯度、経度です。日本大学文理学部、桜上水駅、下高井戸駅を含むように設定しました。境界を変更する場合は campus_area() の定義だけを SQL Editor で更新し、ページを再読み込みしてください。ブラウザはこの値を取得し、エリア外の座標を送信する前に共有を停止します。サーバーも範囲、取得時刻、同意セッションを検査します。GPS の真正性はブラウザの測位に依存します。
 
+## スマートフォンで位置情報を取得できない場合
+
+- 同じ端末で、アプリ内ブラウザと Safari または Chrome から同じ HTTPS の公開 URL を直接開き、「現在地を更新」を試します。共有を ON にしなくても測位だけを確認できます。
+- HTTPS の URL でも、ブラウザが安全な閲覧環境と判定しなかったり、埋め込み画面のポリシーが測位をブロックしたりすることがあります。Netlify の設定では地理位置情報を同一オリジンに制限しています。
+- 「位置情報の利用が許可されていません」と表示されたら、端末の位置情報サービス、ブラウザアプリの OS 権限、Web サイトごとの許可を確認します。Web ページからは、これらのどの設定が拒否したか区別できない場合があります。
+- 現在地は取得できるのに共有開始が失敗する場合は、画面のメッセージで Supabase の設定・認証・通信を確認します。読み込みに失敗した場合は、通信を確認して共有ボタンから再試行できます。
+
 ## 既存環境のフレンドコード移行
 
 1. 初期設定済みの環境では、Supabase の SQL Editor で [supabase/friend_codes.sql](supabase/friend_codes.sql) の全文を実行します。この移行で触る既存のプロフィールデータはフレンドコードだけです。アカウント ID、フレンド関係、RLS はそのままです。旧コードは移行後に使えなくなるので、利用者はプロフィールから新しいコードを共有してください。
@@ -33,7 +40,11 @@
 
 ## プロフィール画像の容量
 
-プロフィール画像は 10 MB 以下の JPEG、PNG、WebP を選べます。ブラウザで縦横比を保って最長辺を最大512ピクセルに縮小し、画質や解像度を調整して200 KB以下にした WebP を送信します。標準の `campus-avatars` バケットは WebP を許可し、2 MB の制限でそのまま使えます。
+プロフィール画像は 10 MB 以下の JPEG、PNG、WebP、HEIC、HEIF を選べます。ブラウザで縦横比を保って最長辺を最大512ピクセルに縮小し、画質や解像度を調整して200 KB以下の WebP、JPEG、PNG のいずれかを送信します。WebP を書き出せないときは JPEG、続いて PNG を試します。JPEG の透明部分は白になります。
+
+HEIC・HEIF はブラウザが読み込める場合に利用できます。読み込めない端末では JPEG に書き出してから選び直してください。[WebKit の Safari 17 における HEIC 対応](https://webkit.org/blog/14445/webkit-features-in-safari-17-0/)
+
+標準の `campus-avatars` バケットでは WebP、JPEG、PNG がすべて許可され、2 MB の制限でそのまま使えます。独自設定の場合は、Dashboard の **Storage → Buckets → campus-avatars → Edit bucket** で既存の許可形式を維持し、必要に応じて `image/webp`、`image/jpeg`、`image/png` を追加してください。元の HEIC・HEIF はブラウザ内で変換されます。
 
 独自設定の容量制限で WebP が拒否される場合は、Supabase Dashboard の **Storage → Buckets → campus-avatars → Edit bucket** で **Restrict file size** を確認し、200 KB（200,000 バイト）以上に設定します。バケットの上限は **Storage → Settings → Global file size limit** 以下である必要があります。全体の上限が200 KB未満の場合だけ調整してください。バケットの非公開設定、許可する MIME タイプ、RLS ポリシーは維持してください。[Supabase の容量制限の手順](https://supabase.com/kb/troubleshooting/upload-file-size-restrictions-Y4wQLT)
 

@@ -1,8 +1,19 @@
 import { insideArea, isFresh, locationTime, SHARE_TTL } from './geo.mjs';
-import { MAX_AVATAR_INPUT_BYTES, prepareAvatar } from './avatar.mjs';
+import { avatarInputType, MAX_AVATAR_INPUT_BYTES, prepareAvatar } from './avatar.mjs';
+import { locationBlock, locationPermission, locationErrorMessage, locationServiceError } from './location-diagnostics.mjs';
 
 const $ = (id) => document.getElementById(id);
-const api = globalThis.supabase?.createClient('https://lmzhrdahgvhkbgvkjbjj.supabase.co', 'sb_publishable_cXlRIrQLjJa1W-LjLsTsnQ_zmL0TT7c');
+let api;
+let startupError;
+try {
+  if (typeof globalThis.supabase?.createClient !== 'function') {
+    startupError = 'Supabase のライブラリを読み込めませんでした。通信やコンテンツブロッカーを確認して再読み込みしてください。';
+  } else {
+    api = globalThis.supabase.createClient('https://lmzhrdahgvhkbgvkjbjj.supabase.co', 'sb_publishable_cXlRIrQLjJa1W-LjLsTsnQ_zmL0TT7c');
+  }
+} catch {
+  startupError = 'Supabase を初期化できませんでした。ブラウザで開き直し、再読み込みしてください。';
+}
 const L = globalThis.L;
 const bucket = api?.storage.from('campus-avatars');
 const profileFields = 'id,username,avatar_url';
@@ -12,6 +23,7 @@ let user, profile, channel, map, areaLayer, myLayer, friendLayer, selfFix, polyg
 let relations = [], people = new Map(), positions = new Map(), markers = new Map();
 let revision = 0, refreshVersion = 0, activeRefresh, page = 'map', signup = false;
 let profileLoadFailed = false;
+let areaRequest, areaError;
 let noticeTimer, refreshTimer, expiryTimer, searchResult;
 let shareToken = null, stopPending = false, sharingBusy = false, watchId = null, gpsRun = 0, lastSent = 0, sending = false;
 const images = new Map();
@@ -328,16 +340,15 @@ function stopWatch() {
   watchId = null;
 }
 
+function showLocationProblem(message) {
+  $('gps-status').textContent = message;
+  show(message);
+}
+
 async function setSharing(enabled, reason) {
   if (!profile || sharingBusy) return;
-  if (enabled && (!polygon || !navigator.geolocation || !isSecureContext)) {
-    show('位置共有には設定済みの Supabase と HTTPS または localhost が必要です。');
-    return;
-  }
-
   sharingBusy = true;
   const original = revision;
-  const token = enabled ? crypto.randomUUID() : null;
   if (!enabled) {
     shareToken = null;
     stopPending = true;
@@ -347,6 +358,26 @@ async function setSharing(enabled, reason) {
   updateToggle();
 
   try {
+    if (enabled) {
+      const blocked = locationBlock();
+      if (blocked) { showLocationProblem(blocked); return; }
+      if (typeof globalThis.crypto?.randomUUID !== 'function') {
+        showLocationProblem('このブラウザでは安全な共有セッションを作成できません。Safari や Chrome の最新版で開いてください。');
+        return;
+      }
+      if (await locationPermission() === 'denied') {
+        if (original === revision) showLocationProblem(locationErrorMessage(1));
+        return;
+      }
+      if (original !== revision) return;
+      if (!polygon) {
+        $('gps-status').textContent = '共有エリアを読み込んでいます…';
+        await loadSharingArea();
+        if (original !== revision) return;
+        if (!polygon) { showLocationProblem(areaError); return; }
+      }
+    }
+    const token = enabled ? crypto.randomUUID() : null;
     await value(api.rpc('campus_sharing', {session_id:token}));
     if (original !== revision) return;
     shareToken = token;
@@ -354,15 +385,15 @@ async function setSharing(enabled, reason) {
     savePreference();
     lastSent = 0;
     $('gps-status').textContent = reason || (enabled ? '位置情報を取得しています…' : '位置情報の共有を停止しました。');
-    if (enabled) startWatch();
-  } catch {
+  } catch (error) {
     if (original !== revision) return;
-    $('gps-status').textContent = enabled ? '共有を開始できませんでした。' : '共有停止をサーバーに反映できていません。再接続時に再試行します。';
+    $('gps-status').textContent = enabled ? locationServiceError(error,'位置共有の開始') : '共有停止をサーバーに反映できていません。再接続時に再試行します。';
     show($('gps-status').textContent, !enabled);
   } finally {
     if (original === revision) {
       sharingBusy = false;
       updateToggle();
+      if (enabled && shareToken) startWatch();
     }
   }
 }
@@ -378,6 +409,7 @@ async function processFix(fix, run, force = false) {
     return;
   }
 
+  if (!polygon) return;
   if (!insideArea(latitude,longitude,polygon)) {
     await setSharing(false,'共有エリア外を検知したため共有を停止しました。');
     return;
@@ -410,29 +442,68 @@ async function processFix(fix, run, force = false) {
 
 function gpsError(error, run) {
   if (run !== gpsRun) return;
-  const message = {1:'位置情報の利用が拒否されました。ブラウザの権限を確認してください。',2:'位置情報を取得できません。',3:'位置情報の取得がタイムアウトしました。'}[error.code];
-  $('gps-status').textContent = message || '位置情報を取得できませんでした。';
+  const message = locationErrorMessage(error.code);
+  showLocationProblem(message);
   if (error.code === 1 && shareToken) void setSharing(false,message);
 }
 
 const geoOptions = {enableHighAccuracy:false,maximumAge:15000,timeout:12000};
 
 function startWatch() {
-  if (!shareToken || !polygon || !navigator.geolocation || !isSecureContext || document.hidden || watchId !== null) return;
+  if (!shareToken || !polygon || document.hidden || watchId !== null) return;
+  const blocked = locationBlock();
+  if (blocked) { showLocationProblem(blocked); return; }
   const run = gpsRun;
-  watchId = navigator.geolocation.watchPosition((fix) => void processFix(fix,run), (error) => gpsError(error,run), geoOptions);
+  try {
+    watchId = navigator.geolocation.watchPosition((fix) => void processFix(fix,run), (error) => gpsError(error,run), geoOptions);
+  } catch (error) {
+    gpsError({code:error.name === 'SecurityError' ? 1 : 0},run);
+  }
 }
 
 async function getFix(centerAfter = false) {
-  if (!navigator.geolocation || !isSecureContext) { show('位置情報の取得には HTTPS または localhost が必要です。'); return; }
+  const blocked = locationBlock();
+  if (blocked) { showLocationProblem(blocked); return; }
   const run = gpsRun;
   $('gps-status').textContent = '位置情報を取得しています…';
-  await new Promise((done) => navigator.geolocation.getCurrentPosition(async (fix) => {
+  try {
+    await new Promise((done) => navigator.geolocation.getCurrentPosition(async (fix) => {
+      try {
+        await processFix(fix,run,true);
+        if (centerAfter && run === gpsRun && selfFix) jumpTo(selfFix);
+      } finally { done(); }
+    }, (error) => { gpsError(error,run); done(); }, {...geoOptions,maximumAge:0}));
+  } catch (error) {
+    gpsError({code:error.name === 'SecurityError' ? 1 : 0},run);
+  }
+}
+
+async function loadSharingArea() {
+  if (polygon || !profile) return;
+  if (areaRequest) return areaRequest;
+  const turn = revision;
+  areaRequest = (async () => {
     try {
-      await processFix(fix,run,true);
-      if (centerAfter && selfFix) jumpTo(selfFix);
-    } finally { done(); }
-  }, (error) => { gpsError(error,run); done(); }, {...geoOptions,maximumAge:0}));
+      const vertices = await value(api.rpc('campus_area'));
+      if (turn !== revision) return;
+      if (!Array.isArray(vertices) || vertices.length < 3
+          || vertices.some((pair) => !Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isFinite)
+            || Math.abs(pair[0]) > 90 || Math.abs(pair[1]) > 180)) {
+        areaError = 'Supabase から受け取った共有エリアの設定が無効です。管理者にお知らせください。';
+        return;
+      }
+      displayArea(vertices);
+      polygon = vertices;
+      areaError = null;
+    } catch (error) {
+      if (turn === revision) areaError = locationServiceError(error,'共有エリアの読み込み');
+    }
+  })();
+  try {
+    await areaRequest;
+  } finally {
+    if (turn === revision) areaRequest = null;
+  }
 }
 
 function resetAccount(target) {
@@ -449,6 +520,8 @@ function resetAccount(target) {
   profileLoadFailed = false;
   selfFix = null;
   polygon = null;
+  areaRequest = null;
+  areaError = null;
   shareToken = null;
   stopPending = false;
   sharingBusy = false;
@@ -507,16 +580,10 @@ async function openApp(target, turn) {
     .subscribe((status) => { if (status === 'SUBSCRIBED') refreshSoon(); });
   refreshSoon();
 
-  try {
-    const vertices = await value(api.rpc('campus_area'));
-    if (turn !== revision) return;
-    if (!Array.isArray(vertices) || vertices.length < 3 || vertices.some((pair) => pair.length !== 2 || !pair.every(Number.isFinite))) throw new Error('Invalid area');
-    polygon = vertices;
-    displayArea(polygon);
-    startWatch();
-  } catch {
-    if (turn === revision) $('gps-status').textContent = '共有エリアを読み込めません。ネットワークを確認して再読み込みしてください。';
-  }
+  await loadSharingArea();
+  if (turn !== revision) return;
+  if (areaError) $('gps-status').textContent = areaError;
+  else startWatch();
 }
 
 function renderProfile() {
@@ -539,20 +606,28 @@ async function saveProfile(event) {
   const previous = profile.avatar_url;
   let path;
   if (file) {
-    if (!['image/jpeg','image/png','image/webp'].includes(file.type) || file.size > MAX_AVATAR_INPUT_BYTES || !file.size) {
-      show('10 MB 以下の JPEG、PNG、WebP 画像を選んでください。');
+    const inputType = avatarInputType(file);
+    if (!inputType || file.size > MAX_AVATAR_INPUT_BYTES || !file.size) {
+      show('10 MB 以下の JPEG、PNG、WebP、HEIC、HEIF 画像を選んでください。');
       return;
     }
     let compressed;
     try {
       compressed = await prepareAvatar(file);
-    } catch {
-      if (turn === revision) show('画像を WebP に変換できませんでした。別の画像かブラウザをお試しください。');
+    } catch (error) {
+      if (turn !== revision) return;
+      if (error.code === 'avatar_decode_failed') {
+        show(inputType === 'heif'
+          ? 'このブラウザで HEIC / HEIF 画像を読み込めませんでした。写真を JPEG に書き出してから選び直してください。'
+          : '画像を読み込めませんでした。別の画像を選んでください。');
+      } else {
+        show('画像を保存用の形式に圧縮できませんでした。別の画像を選んでください。');
+      }
       return;
     }
     if (turn !== revision) return;
-    path = editingUser + '/' + crypto.randomUUID() + '.webp';
-    await value(bucket.upload(path,compressed,{contentType:'image/webp'}));
+    path = editingUser + '/' + crypto.randomUUID() + '.' + compressed.extension;
+    await value(bucket.upload(path,compressed.blob,{contentType:compressed.blob.type}));
     if (turn !== revision) return;
   }
 
@@ -621,7 +696,7 @@ function currentFriendCode() {
 
 if (!api || !L) {
   $('auth-submit').disabled = true;
-  show('アプリのライブラリを読み込めませんでした。通信状況を確認して再読み込みしてください。',true);
+  show(startupError || '地図のライブラリを読み込めませんでした。通信状況を確認して再読み込みしてください。',true);
 } else {
   bind('login-mode','click',() => setAuthMode(false));
   bind('signup-mode','click',() => setAuthMode(true));
